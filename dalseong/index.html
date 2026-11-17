@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>달성공원 블록</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="로컬익스프레스 대구가 2017년부터 기록해 온 달성공원을 블록으로 옮긴 공간이에요. 걸어서 둘러볼 수 있어요.">
+<meta property="og:title" content="달성공원 블록">
+<meta property="og:description" content="달성공원을 블록으로 옮긴 공간이에요. 걸어서 둘러볼 수 있어요.">
+<meta property="og:url" content="https://localexpressdaegu.org/dalseong/">
+<link rel="icon" href="/favicon.svg">
+<style>
+  :root { --ink:#1d1b17; --paper:#f5f2eb; --line:rgba(29,27,23,.18); }
+  html,body { margin:0; height:100%; overflow:hidden; background:#bcd7ea; font-family: "Pretendard","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; color:var(--ink); }
+  canvas { display:block; touch-action:none; }
+  .hud { position:fixed; left:16px; top:16px; max-width:min(320px,calc(100vw - 32px)); background:rgba(245,242,235,.92); border:1px solid var(--line); border-radius:14px; padding:12px 14px; }
+  .hud h1 { margin:0; font-size:17px; font-weight:600; letter-spacing:-.2px; }
+  .hud p { margin:4px 0 0; font-size:12px; line-height:1.5; color:#5c5a55; }
+  .modes { display:flex; gap:6px; margin-top:10px; }
+  .modes button, .list button, .pad button { font:inherit; cursor:pointer; border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:999px; }
+  .modes button { flex:1; padding:7px 0; font-size:13px; }
+  .modes button.on { background:var(--ink); color:var(--paper); border-color:var(--ink); }
+  .list { display:flex; flex-wrap:wrap; gap:5px; margin-top:10px; }
+  .list button { padding:4px 9px; font-size:12px; }
+  .list.hide { display:none; }
+  .toggle { margin-top:8px; font-size:12px; background:none; border:0; padding:0; color:#5c5a55; text-decoration:underline; cursor:pointer; font-family:inherit; }
+  .pad { position:fixed; right:16px; bottom:16px; display:none; grid-template-columns:repeat(3,52px); grid-template-rows:repeat(2,52px); gap:6px; }
+  .pad.show { display:grid; }
+  .pad button { border-radius:12px; font-size:18px; background:rgba(255,255,255,.9); user-select:none; -webkit-user-select:none; }
+  .pad .up { grid-column:2; grid-row:1; } .pad .left { grid-column:1; grid-row:2; } .pad .down { grid-column:2; grid-row:2; } .pad .right { grid-column:3; grid-row:2; }
+  .note { position:fixed; left:16px; bottom:16px; font-size:11px; color:#3c4a55; background:rgba(255,255,255,.7); padding:4px 8px; border-radius:8px; max-width:calc(100vw - 230px); }
+</style>
+</head>
+<body>
+<div class="hud">
+  <h1>달성공원 블록 · 시안 0.1</h1>
+  <p id="hint">드래그로 돌려 보고, 휠이나 두 손가락으로 가까이 가요.</p>
+  <div class="modes">
+    <button id="sky" class="on">하늘에서 보기</button>
+    <button id="walk">걸어서 보기</button>
+  </div>
+  <div class="list" id="list"></div>
+  <button class="toggle" id="listToggle">장소 목록 접기</button>
+</div>
+<div class="pad" id="pad">
+  <button class="up" data-k="f" aria-label="앞으로">▲</button>
+  <button class="left" data-k="l" aria-label="왼쪽으로 돌기">◀</button>
+  <button class="down" data-k="b" aria-label="뒤로">▼</button>
+  <button class="right" data-k="r" aria-label="오른쪽으로 돌기">▶</button>
+</div>
+<div class="note">시설 위치는 2024년 2월 구글 어스 화면을 보고 옮긴 대략값이에요.</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// ---------- 좌표: 구글 어스 위에서 본 캡처(1380×932, 1px≈0.47m)의 픽셀을 블록으로 ----------
+const B = 2;                       // 블록 한 칸 = 2m
+const PX = 0.47 / B;               // 픽셀 → 블록
+const P = (px, py) => [(px - 600) * PX, (py - 420) * PX];
+const N = 118;                     // 세계 반경(블록)
+
+// 달성토성 둘레(성벽 능선)
+const WALL = [[330,130],[470,40],[620,20],[780,80],[945,160],[1040,300],[1040,480],[1010,640],[950,770],[780,805],[600,790],[465,745],[320,705],[220,610],[190,460],[220,310]].map(([x,y]) => P(x,y));
+// 가운데 마당
+const PLAZA = [[450,300],[690,280],[880,400],[880,560],[640,600],[470,520]].map(([x,y]) => P(x,y));
+
+function inPoly(x, z, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+function edgeDist(x, z, poly) {
+  let m = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, az] = poly[j], [bx, bz] = poly[i];
+    const dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    m = Math.min(m, Math.hypot(x - ax - t * dx, z - az - t * dz));
+  }
+  return m;
+}
+// 고정된 난수(새로 고쳐도 같은 모양)
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const hash = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// ---------- 시설 ----------
+const FAC = [
+  { name: "곰사",       at: P(520, 95),  w: 8,  d: 6,  h: 3, wall: "#b9a58a", roof: "#6d5d4b", fence: 7 },
+  { name: "물새장",     at: P(625, 170), kind: "aviary", r: 7 },
+  { name: "가금사",     at: P(469, 222), w: 6,  d: 5,  h: 2, wall: "#d9cdb4", roof: "#8a4b3a", fence: 5 },
+  { name: "침팬지사",   at: P(826, 243), w: 8,  d: 6,  h: 3, wall: "#c8c1b0", roof: "#55656f", fence: 6 },
+  { name: "공작사",     at: P(923, 328), kind: "cage", w: 7, d: 6, h: 4 },
+  { name: "사슴사",     at: P(962, 425), w: 5,  d: 4,  h: 2, wall: "#b39470", roof: "#5b4634", fence: 9 },
+  { name: "물개사",     at: P(360, 480), kind: "pool", w: 10, d: 6 },
+  { name: "호랑이사",   at: P(318, 562), w: 6,  d: 5,  h: 3, wall: "#a99d88", roof: "#4c4f52", fence: 8 },
+  { name: "코끼리사",   at: P(494, 652), w: 10, d: 8,  h: 4, wall: "#d2c7ad", roof: "#3f7d5a", fence: 6 },
+  { name: "원숭이사",   at: P(600, 645), w: 7,  d: 6,  h: 3, wall: "#cbbfa7", roof: "#7c5f43", fence: 5 },
+  { name: "향토역사관", at: P(888, 655), w: 26, d: 6,  h: 3, wall: "#e7dfcf", roof: "#3d4148", rot: -0.99, hanok: true },
+];
+const SPOTS = [
+  { name: "가운데 마당", at: P(690, 440) },
+  { name: "달성토성",   at: P(300, 250) },
+  ...FAC,
+];
+
+// ---------- 장면 ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#bcd7ea");
+scene.fog = new THREE.Fog("#bcd7ea", 160, 420);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.3, 1200);
+scene.add(new THREE.HemisphereLight("#f4f1ff", "#5b5a46", 1.05));
+const sun = new THREE.DirectionalLight("#fff4dc", 1.6);
+sun.position.set(-120, 220, 90);
+scene.add(sun);
+
+const cube = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+const mat = new THREE.MeshLambertMaterial({ vertexColors: false });
+const col = new THREE.Color(), m4 = new THREE.Matrix4();
+function batch(max) {
+  const mesh = new THREE.InstancedMesh(cube, mat, max);
+  mesh.count = 0;
+  mesh.add_ = (x, y, z, sx, sy, sz, hex, jitter = 0.05) => {
+    m4.makeScale(sx, sy, sz).setPosition(x, y, z);
+    mesh.setMatrixAt(mesh.count, m4);
+    col.set(hex).offsetHSL(0, 0, (rnd() - 0.5) * jitter * 2);
+    mesh.setColorAt(mesh.count, col);
+    mesh.count++;
+  };
+  scene.add(mesh);
+  return mesh;
+}
+
+// 땅 높이(블록 단위)
+const H = new Map();
+const key = (i, k) => i * 1000 + k;
+const ground = batch((2 * N + 1) ** 2);
+const trunks = batch(9000), leaves = batch(9000), extra = batch(6000);
+
+for (let i = -N; i <= N; i++) for (let k = -N; k <= N; k++) {
+  const x = i, z = k;
+  const inside = inPoly(x, z, WALL);
+  const d = edgeDist(x, z, WALL) * (inside ? -1 : 1);
+  let h, c;
+  if (d < -7) {
+    h = 2;
+    if (inPoly(x, z, PLAZA)) c = hash(x, z) > 0.9 ? "#cdb98f" : "#d8c497";
+    else if (d > -11) c = "#cfc5ad";                 // 성벽 안쪽 산책길
+    else c = hash(x * 0.3, z * 0.3) > 0.5 ? "#6fae55" : "#64a24d";
+  } else if (d <= 4) {
+    const t = d < 0 ? (d + 7) / 7 : (4 - d) / 4;
+    h = (d < 0 ? 2 : 1) + Math.round(5 * t * t * (3 - 2 * t));
+    c = d > -1 && d < 1 ? "#cfc5ad" : "#5a9446";       // 성벽 능선길
+  } else {
+    // 바깥 동네: 4×4 필지, 사이사이 길
+    const road = ((i + 200) % 13 === 0) || ((k + 200) % 11 === 0);
+    if (road || d < 7) { h = 1; c = road ? "#6e6e6a" : "#8d8c84"; }
+    else {
+      const li = Math.floor(i / 4), lk = Math.floor(k / 4), r = hash(li, lk);
+      const edge = (i % 4 === 0) || (k % 4 === 0);
+      h = edge ? 1 : 1 + 1 + Math.floor(r * 4);
+      c = edge ? "#8d8c84" : ["#9aa3aa", "#6f8fb3", "#5e9c86", "#b06b4f", "#c9c4b8"][Math.floor(hash(lk, li) * 5)];
+    }
+  }
+  H.set(key(i, k), h);
+  ground.add_(x * B, 0, z * B, B, h * B, B, c, 0.035);
+
+  // 나무
+  const onWall = d >= -7 && d <= 3 && !(d > -1.2 && d < 1.2);
+  const p = onWall ? 0.16 : (d < -11 && !inPoly(x, z, PLAZA) ? 0.022 : (d < -11 ? 0.004 : 0));
+  const nearFac = FAC.some(f => Math.hypot(x - f.at[0], z - f.at[1]) < (f.w || f.r || 8) * 0.5 + 9);
+  if (p && !nearFac && hash(x * 1.7, z * 2.3) < p) {
+    const th = 2 + Math.floor(hash(z, x) * 2), top = h * B + th * B;
+    trunks.add_(x * B, h * B, z * B, B * 0.5, th * B, B * 0.5, "#6b4a32");
+    const g = ["#3f7f3a", "#4a8a3e", "#357238"][Math.floor(hash(x, z * 3) * 3)];
+    leaves.add_(x * B, top - B, z * B, B * 3, B * 2, B * 3, g, 0.06);
+    leaves.add_(x * B, top + B, z * B, B * 1.6, B, B * 1.6, g, 0.06);
+  }
+}
+
+// ---------- 시설 짓기 ----------
+const labels = [];
+function label(text, x, y, z) {
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  const fs = 44; g.font = `600 ${fs}px Pretendard, "Malgun Gothic", sans-serif`;
+  const w = Math.ceil(g.measureText(text).width) + 40;
+  c.width = w; c.height = 76;
+  g.font = `600 ${fs}px Pretendard, "Malgun Gothic", sans-serif`;
+  g.fillStyle = "rgba(29,27,23,.86)"; g.beginPath(); g.roundRect(0, 0, w, 76, 38); g.fill();
+  g.fillStyle = "#f5f2eb"; g.textBaseline = "middle"; g.fillText(text, 20, 40);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
+  s.renderOrder = 10;
+  s.userData.aspect = w / 76;
+  s.scale.set(w / 76 * 10, 10, 1);
+  s.position.set(x, y, z);
+  scene.add(s); labels.push(s);
+  return s;
+}
+const blockers = [];   // 걸을 때 통과하지 않는 상자
+const groundY = (x, z) => (H.get(key(Math.round(x / B), Math.round(z / B))) ?? 1) * B;
+
+for (const f of FAC) {
+  const [bx, bz] = f.at, X = bx * B, Z = bz * B, Y = groundY(X, Z);
+  if (f.kind === "aviary") {
+    const r = f.r * B;
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: "#2f3a33", wireframe: true, transparent: true, opacity: .55 }));
+    dome.position.set(X, Y, Z); scene.add(dome);
+    extra.add_(X, Y - 0.2, Z, r * 1.1, 0.4, r * 0.8, "#5f9fbf");
+    blockers.push({ x: X, z: Z, hw: r, hd: r, rot: 0 });
+    label(f.name, X, Y + r + 5, Z);
+    continue;
+  }
+  if (f.kind === "pool") {
+    for (let a = 0; a < 28; a++) {
+      const t = a / 28 * Math.PI * 2;
+      extra.add_(X + Math.cos(t) * f.w * B * 0.55, Y, Z + Math.sin(t) * f.d * B * 0.55, B, B * 0.8, B, "#9a948a", 0.08);
+    }
+    extra.add_(X, Y - 0.6, Z, f.w * B, 0.8, f.d * B, "#3f8fc4", 0.02);
+    blockers.push({ x: X, z: Z, hw: f.w * B * 0.6, hd: f.d * B * 0.6, rot: 0 });
+    label(f.name, X, Y + 9, Z);
+    continue;
+  }
+  if (f.kind === "cage") {
+    const w = f.w * B, d = f.d * B, h = f.h * B;
+    const cage = new THREE.Mesh(new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0),
+      new THREE.MeshBasicMaterial({ color: "#2f3a33", wireframe: true, transparent: true, opacity: .6 }));
+    cage.position.set(X, Y, Z); scene.add(cage);
+    extra.add_(X, Y, Z - d / 2 + 1, w, h * 0.5, 2, "#c9bda5");
+    blockers.push({ x: X, z: Z, hw: w / 2, hd: d / 2, rot: 0 });
+    label(f.name, X, Y + h + 5, Z);
+    continue;
+  }
+  // 건물
+  const g = new THREE.Group(); g.position.set(X, Y, Z); g.rotation.y = f.rot || 0; scene.add(g);
+  const w = f.w * B, d = f.d * B, h = f.h * B;
+  const body = new THREE.Mesh(cube, new THREE.MeshLambertMaterial({ color: f.wall }));
+  body.scale.set(w, h, d); g.add(body);
+  const roofM = new THREE.MeshLambertMaterial({ color: f.roof });
+  if (f.hanok) {
+    // 기와지붕: 처마를 내민 층층 지붕
+    [[w + 4, 1.0, d + 4], [w + 1, 1.2, d + 1], [w - 4, 1.2, d - 3]].forEach(([sx, sy, sz], n) => {
+      const r = new THREE.Mesh(cube, roofM); r.scale.set(sx, sy, sz); r.position.y = h + n * 1.0; g.add(r);
+    });
+    for (let p = -w / 2 + 2; p <= w / 2 - 2; p += 4) {
+      const c1 = new THREE.Mesh(cube, new THREE.MeshLambertMaterial({ color: "#8b3a2e" }));
+      c1.scale.set(0.8, h, 0.8); c1.position.set(p, 0, d / 2 + 0.6); g.add(c1);
+    }
+  } else {
+    const r = new THREE.Mesh(cube, roofM); r.scale.set(w + 1, 1, d + 1); r.position.y = h; g.add(r);
+    const r2 = new THREE.Mesh(cube, roofM); r2.scale.set(w - 2, 1, d - 2); r2.position.y = h + 1; g.add(r2);
+  }
+  blockers.push({ x: X, z: Z, hw: w / 2 + 1, hd: d / 2 + 1, rot: f.rot || 0 });
+  // 울타리
+  if (f.fence) {
+    const R = f.fence * B;
+    for (let a = 0; a < 40; a++) {
+      const t = a / 40 * Math.PI * 2;
+      extra.add_(X + Math.cos(t) * R, Y, Z + Math.sin(t) * R * 0.8, 0.35, 1.6, 0.35, "#5a4a3a", 0.02);
+    }
+    extra.add_(X, Y + 1.3, Z, 0.01, 0.01, 0.01, "#000");
+  }
+  label(f.name, X, Y + h + (f.hanok ? 7 : 6), Z);
+}
+const plazaAt = P(690, 440);
+label("가운데 마당", plazaAt[0] * B, 2 * B + 6, plazaAt[1] * B);
+const wallAt = P(300, 250);
+label("달성토성", wallAt[0] * B, groundY(wallAt[0] * B, wallAt[1] * B) + 10, wallAt[1] * B);
+
+for (const m of [ground, trunks, leaves, extra]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.computeBoundingSphere(); }
+
+// ---------- 하늘에서 보기 ----------
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI * 0.47;
+orbit.minDistance = 30; orbit.maxDistance = 520;
+orbit.target.set(20, 6, 10);
+camera.position.set(-30, 190, 270);
+scene.fog.near = 520; scene.fog.far = 1100;
+
+// ---------- 걸어서 보기 ----------
+const me = { x: plazaAt[0] * B, z: plazaAt[1] * B + 30, yaw: 0, pitch: -0.05, y: 0 };
+let mode = "sky";
+const keys = {};
+addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+let drag = null;
+renderer.domElement.addEventListener("pointerdown", e => { if (mode === "walk") { drag = { x: e.clientX, y: e.clientY }; renderer.domElement.setPointerCapture(e.pointerId); } });
+renderer.domElement.addEventListener("pointermove", e => {
+  if (!drag) return;
+  me.yaw -= (e.clientX - drag.x) * 0.005;
+  me.pitch = Math.max(-1.2, Math.min(1.0, me.pitch - (e.clientY - drag.y) * 0.004));
+  drag = { x: e.clientX, y: e.clientY };
+});
+addEventListener("pointerup", () => drag = null);
+const held = {};
+document.querySelectorAll(".pad button").forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener("pointerdown", e => { e.preventDefault(); held[k] = true; });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => held[k] = false);
+});
+function blocked(x, z) {
+  for (const b of blockers) {
+    const dx = x - b.x, dz = z - b.z, c = Math.cos(b.rot), s = Math.sin(b.rot);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    if (Math.abs(lx) < b.hw && Math.abs(lz) < b.hd) return true;
+  }
+  return Math.abs(x) > N * B - 4 || Math.abs(z) > N * B - 4;
+}
+
+function setMode(m) {
+  mode = m;
+  document.getElementById("sky").classList.toggle("on", m === "sky");
+  document.getElementById("walk").classList.toggle("on", m === "walk");
+  document.getElementById("pad").classList.toggle("show", m === "walk" && matchMedia("(pointer:coarse)").matches);
+  orbit.enabled = m === "sky";
+  document.getElementById("hint").textContent = m === "sky"
+    ? "드래그로 돌려 보고, 휠이나 두 손가락으로 가까이 가요."
+    : (matchMedia("(pointer:coarse)").matches ? "화면을 끌어 둘러보고, 아래 버튼으로 걸어요." : "W A S D나 방향키로 걷고, 화면을 끌어 둘러봐요.");
+  labels.forEach(l => { l.material.depthTest = m === "walk"; });
+  if (m === "sky") labels.forEach(l => { l.visible = true; l.scale.set(l.userData.aspect * 10, 10, 1); });
+  scene.fog.near = m === "walk" ? 110 : 520; scene.fog.far = m === "walk" ? 360 : 1100;
+  if (m === "walk") { me.y = groundY(me.x, me.z) + 1.7; }
+  else { orbit.target.set(me.x, 6, me.z); camera.position.set(me.x - 60, 160, me.z + 200); }
+}
+document.getElementById("sky").onclick = () => mode !== "sky" && setMode("sky");
+document.getElementById("walk").onclick = () => mode !== "walk" && setMode("walk");
+
+// 장소 목록
+const list = document.getElementById("list");
+for (const s of SPOTS) {
+  const b = document.createElement("button"); b.textContent = s.name;
+  b.onclick = () => {
+    const X = s.at[0] * B, Z = s.at[1] * B;
+    if (mode === "walk") {
+      // 시설 정면에 서서 시설을 바라보게
+      const rot = s.rot || 0, nx = Math.sin(rot), nz = Math.cos(rot);
+      let r = Math.max(26, (s.d || s.r || 6) * B / 2 + 22);
+      while (blocked(X + nx * r, Z + nz * r) && r < 80) r += 3;
+      me.x = X + nx * r; me.z = Z + nz * r; me.yaw = Math.atan2(nx, nz); me.pitch = -0.08; me.y = groundY(me.x, me.z) + 1.7;
+    } else {
+      fly = { t: 0, from: orbit.target.clone(), to: new THREE.Vector3(X, 6, Z), cFrom: camera.position.clone(), cTo: new THREE.Vector3(X - 30, 90, Z + 110) };
+    }
+  };
+  list.appendChild(b);
+}
+const lt = document.getElementById("listToggle");
+lt.onclick = () => { const h = list.classList.toggle("hide"); lt.textContent = h ? "장소 목록 펴기" : "장소 목록 접기"; };
+if (innerWidth < 600) lt.onclick();
+let fly = null;
+
+// ---------- 돌리기 ----------
+const clock = new THREE.Clock();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mode === "sky") {
+    if (fly) {
+      fly.t = Math.min(1, fly.t + dt * 0.9); const e = fly.t * fly.t * (3 - 2 * fly.t);
+      orbit.target.lerpVectors(fly.from, fly.to, e); camera.position.lerpVectors(fly.cFrom, fly.cTo, e);
+      if (fly.t === 1) fly = null;
+    }
+    orbit.update();
+  } else {
+    const turn = (keys["arrowleft"] || keys["q"] || held.l ? 1 : 0) - (keys["arrowright"] || keys["e"] || held.r ? 1 : 0);
+    me.yaw += turn * dt * 1.8;
+    const f = (keys["w"] || keys["arrowup"] || held.f ? 1 : 0) - (keys["s"] || keys["arrowdown"] || held.b ? 1 : 0);
+    const st = (keys["d"] ? 1 : 0) - (keys["a"] ? 1 : 0);
+    const sp = (keys["shift"] ? 16 : 8) * dt;
+    const nx = me.x + (-Math.sin(me.yaw) * f + Math.cos(me.yaw) * st) * sp;
+    const nz = me.z + (-Math.cos(me.yaw) * f - Math.sin(me.yaw) * st) * sp;
+    if (!blocked(nx, me.z)) me.x = nx;
+    if (!blocked(me.x, nz)) me.z = nz;
+    me.y += (groundY(me.x, me.z) + 1.7 - me.y) * Math.min(1, dt * 8);
+    camera.position.set(me.x, me.y, me.z);
+    camera.rotation.set(me.pitch, me.yaw, 0, "YXZ");
+    // 걸을 때 이름표: 너무 가까우면 숨기고, 멀수록 조금씩 크게
+    for (const l of labels) {
+      const dist = Math.hypot(l.position.x - me.x, l.position.z - me.z);
+      l.visible = dist > 22;
+      const h = Math.max(1.6, Math.min(7, dist * 0.06));
+      l.scale.set(l.userData.aspect * h, h, 1);
+    }
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+tick();
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__park = { setMode, me };
+</script>
+</body>
+</html>
